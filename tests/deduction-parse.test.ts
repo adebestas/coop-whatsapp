@@ -107,6 +107,52 @@ describe("deduction file ingestion + member matching", () => {
     expect(batch!.totalAmount).toBe(500000);
     expect(batch!.sourceFileName).toBe("ded.csv");
   });
+
+  it("matches reordered/initialed names via fuzzy matching and rejects ambiguous names", async () => {
+    const coop = await prisma.cooperative.create({
+      data: { name: "Fuzzy Coop", code: "FUZ01" },
+    });
+    const m1 = await prisma.member.create({
+      data: {
+        code: generateMemberCode(),
+        phone: "2348033333331",
+        name: "Ibrahim Musa",
+        cooperativeId: coop.id,
+        pin: hashPin("1234"),
+        wallet: { create: {} },
+      },
+    });
+    await prisma.member.create({
+      data: {
+        code: generateMemberCode(),
+        phone: "2348033333332",
+        name: "Chinedu Okafor",
+        cooperativeId: coop.id,
+        pin: hashPin("1234"),
+        wallet: { create: {} },
+      },
+    });
+    await prisma.member.create({
+      data: {
+        code: generateMemberCode(),
+        phone: "2348033333333",
+        name: "Chinedu Okafos",
+        cooperativeId: coop.id,
+        pin: hashPin("1234"),
+        wallet: { create: {} },
+      },
+    });
+
+    const csv = "Name,Amount\n\"Musa, Ibrahim O.\",4000\n\"Chinedu Okafo\",2500\n";
+    const res = await ingestDeductionFile(coop.id, Buffer.from(csv), "fuzzy.csv");
+    expect(res.matchedCount).toBe(1);
+    expect(res.unmatchedCount).toBe(1);
+    expect(res.rows[0].matched).toBe(true);
+    expect(res.rows[0].matchType).toBe("fuzzy");
+    expect(res.rows[0].memberId).toBe(m1.id);
+    expect(res.rows[1].matched).toBe(false);
+    expect(res.rows[1].reason).toBe("Ambiguous fuzzy name match");
+  });
 });
 
 describe("inbound document extraction", () => {

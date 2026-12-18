@@ -10,14 +10,56 @@ import {
 
 export interface MappedRow extends ParsedRow {
   matched: boolean;
+  matchType?: "exact" | "fuzzy";
+  matchConfidence?: number;
   memberId?: string;
   resolvedName?: string;
   reason?: string;
 }
 
+const FUZZY_MATCH_THRESHOLD = 0.85;
+const FUZZY_AMBIGUITY_MARGIN = 0.05;
+
+function normalizeNameTokens(name: string): string[] {
+  const raw = name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const full = raw.filter((t) => t.length > 1);
+  return (full.length >= 2 ? full : raw).sort();
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const curr = [i];
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    prev = curr;
+  }
+  return prev[n];
+}
+
+/** Token-order-invariant name similarity in [0, 1]. */
+export function nameSimilarity(a: string, b: string): number {
+  const sa = normalizeNameTokens(a).join(" ");
+  const sb = normalizeNameTokens(b).join(" ");
+  if (!sa || !sb) return 0;
+  if (sa === sb) return 0.95;
+  const maxLen = Math.max(sa.length, sb.length);
+  return Math.max(0, 1 - levenshtein(sa, sb) / maxLen);
+}
+
 /**
- * Match parsed rows to members of a cooperative by code, phone, or exact name.
- * Unmatched rows are returned with a reason so the admin can fix the file.
+ * Match parsed rows to members of a cooperative by code, phone, exact name, or
+ * unambiguous fuzzy name similarity (>= 85%).
  */
 export async function mapRowsToMembers(
   cooperativeId: string,
@@ -42,8 +84,51 @@ export async function mapRowsToMembers(
       if (p) match = byPhone.get(p);
     }
     if (!match && row.memberName) match = byName.get(row.memberName.toLowerCase());
-    if (!match) return { ...row, matched: false, reason: "No matching member" };
-    return { ...row, matched: true, memberId: match.id, resolvedName: match.name };
+    if (match) {
+      return {
+        ...row,
+        matched: true,
+        matchType: "exact",
+        matchConfidence: 1,
+        memberId: match.id,
+        resolvedName: match.name,
+      };
+    }
+
+    if (row.memberName) {
+      let best: (typeof members)[number] | undefined;
+      let bestScore = 0;
+      let secondScore = 0;
+      for (const m of members) {
+        const score = nameSimilarity(row.memberName, m.name);
+        if (score > bestScore) {
+          secondScore = bestScore;
+          bestScore = score;
+          best = m;
+        } else if (score > secondScore) {
+          secondScore = score;
+        }
+      }
+      if (
+        best &&
+        bestScore >= FUZZY_MATCH_THRESHOLD &&
+        bestScore - secondScore >= FUZZY_AMBIGUITY_MARGIN
+      ) {
+        return {
+          ...row,
+          matched: true,
+          matchType: "fuzzy",
+          matchConfidence: Number(bestScore.toFixed(2)),
+          memberId: best.id,
+          resolvedName: best.name,
+        };
+      }
+      if (best && bestScore >= FUZZY_MATCH_THRESHOLD) {
+        return { ...row, matched: false, reason: "Ambiguous fuzzy name match" };
+      }
+    }
+
+    return { ...row, matched: false, reason: "No matching member" };
   });
 }
 
@@ -118,12 +203,17 @@ export async function handleDeductionUpload(
     );
   }
 
+  const fuzzyCount = ingested.rows.filter((r) => r.matched && r.matchType === "fuzzy").length;
+  const fuzzyNote =
+    fuzzyCount > 0
+      ? `\n🔎 ${fuzzyCount} row(s) matched by fuzzy name similarity — please review the batch before approving.`
+      : "";
   const warn =
     ingested.unmatchedCount > 0
       ? `\n⚠️ ${ingested.unmatchedCount} row(s) didn't match a member and were skipped.`
       : "";
   const notified = `\n📱 Notified ${matched.length} member(s) of their scheduled payroll deductions.`;
-  return { ok: true, message: result.message + notified + warn };
+  return { ok: true, message: result.message + notified + fuzzyNote + warn };
 }
 
 /**
