@@ -93,8 +93,17 @@ export const COUNTRY_CURRENCY: Record<string, string> = {
   MW: "MWK",
 };
 
+export function isSupportedCountry(code: string): boolean {
+  return Object.prototype.hasOwnProperty.call(COUNTRY_CURRENCY, code?.trim().toUpperCase() ?? "");
+}
+
+export function normalizeCountryCode(code?: string | null): string | null {
+  const iso = code?.trim().toUpperCase();
+  return iso || null;
+}
+
 export function currencyForCountry(country: string): string {
-  return COUNTRY_CURRENCY[country?.toUpperCase()] ?? DEFAULT_CURRENCY;
+  return COUNTRY_CURRENCY[country?.trim().toUpperCase()] ?? DEFAULT_CURRENCY;
 }
 
 export function countryForCurrency(currency: string): string {

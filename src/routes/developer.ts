@@ -39,6 +39,8 @@ import {
   setCoopCompliance,
   ComplianceInputError,
   coopExists,
+  uploadCoopLogo,
+  removeCoopLogo,
   type PlatformActor,
   type CreateCoopInput,
   type CoopComplianceInput,
@@ -852,6 +854,7 @@ export async function developerApiRoutes(app: FastifyInstance) {
           code: body.code,
           state: body.state,
           country: body.country,
+          currency: body.currency,
           registrationNumber: body.registrationNumber,
           adminName: body.adminName ?? superAdmin?.name,
           adminPhone,
@@ -1393,6 +1396,65 @@ export async function developerApiRoutes(app: FastifyInstance) {
     }
     await revokeCoopSessions(id, actorOf(req));
     return { ok: true };
+  });
+
+  // ---- Cooperative logo upload (developer/owner) ----
+  //
+  // Accepts a JSON body with { filename, data } where `data` is base64-encoded
+  // image bytes — the same pattern used for all other binary uploads in the
+  // platform console (deductions, member import, reconciliation). This avoids
+  // requiring multipart support and keeps the API consistent.
+  //
+  // POST /api/developer/coops/:id/logo
+  //   Body: { filename: string, data: string (base64) }
+  //   Returns: { ok: true, logoUrl: string, stored: boolean }
+  //
+  // `stored` is true when the image was persisted to S3; false when S3 is
+  // unconfigured (dev/sandbox) and the URL is a data-URI fallback.
+
+  app.post("/api/developer/coops/:id/logo", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!(await coopExists(id))) {
+      return reply.code(404).send({ error: "cooperative not found" });
+    }
+    const body = (req.body ?? {}) as { filename?: string; data?: string };
+    if (typeof body.filename !== "string" || typeof body.data !== "string" || !body.filename || !body.data) {
+      return reply.code(400).send({ error: "filename and data (base64) are required" });
+    }
+
+    // Allow either raw base64 or a full data:image/...;base64,... string.
+    const rawBase64 = body.data.includes(";base64,") ? body.data.split(";base64,").pop()! : body.data;
+    const buffer = Buffer.from(rawBase64.trim(), "base64");
+    if (buffer.byteLength === 0) {
+      return reply.code(400).send({ error: "data must be valid non-empty base64" });
+    }
+
+    try {
+      const result = await uploadCoopLogo(id, buffer, body.filename, actorOf(req));
+      return reply.code(200).send(result);
+    } catch (err) {
+      if (err instanceof ComplianceInputError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      req.log.error(err);
+      return reply.code(500).send({ error: "logo upload failed" });
+    }
+  });
+
+  app.delete("/api/developer/coops/:id/logo", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!(await coopExists(id))) {
+      return reply.code(404).send({ error: "cooperative not found" });
+    }
+    try {
+      return await removeCoopLogo(id, actorOf(req));
+    } catch (err) {
+      if (err instanceof ComplianceInputError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      req.log.error(err);
+      return reply.code(500).send({ error: "logo removal failed" });
+    }
   });
 
   // ---- Platform policies (developer/owner) ----

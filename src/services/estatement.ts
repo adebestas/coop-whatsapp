@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import PDFDocument from "pdfkit";
 import { prisma } from "../lib/prisma.js";
-import { formatBalance, getMemberByPhone } from "./cooperative.js";
+import { currencyMeta, formatMoney } from "../lib/currency.js";
+import { getMemberByPhone } from "./cooperative.js";
+import { getBranding, resolveCoopLogoBuffer } from "./coop-config.js";
 import { sendDocument, sendText } from "../lib/messaging.js";
 
 export interface StatementTransaction {
@@ -14,6 +16,8 @@ export interface StatementTransaction {
 
 export interface EStatementData {
   cooperativeName: string;
+  currency?: string;
+  logoBuffer?: Buffer | null;
   memberName: string;
   memberCode: string;
   memberPhone: string;
@@ -41,13 +45,23 @@ export async function generateEStatementPdf(data: EStatementData): Promise<Buffe
     // Page background
     doc.rect(0, 0, doc.page.width, doc.page.height).fill("#ffffff");
 
+    const ccy = data.currency ?? "NGN";
+    const meta = currencyMeta(ccy);
+
     // Header bar
     doc.rect(0, 0, doc.page.width, 60).fill("#0f172a");
+    if (data.logoBuffer) {
+      try {
+        doc.image(data.logoBuffer, 40, 14, { fit: [32, 32] });
+      } catch {
+        /* ignore invalid raster image */
+      }
+    }
     doc
       .fillColor("#ffffff")
       .fontSize(18)
       .font("Helvetica-Bold")
-      .text(data.cooperativeName.toUpperCase(), 40, 20);
+      .text(data.cooperativeName.toUpperCase(), data.logoBuffer ? 82 : 40, 20);
 
     // Statement title
     doc
@@ -69,7 +83,7 @@ export async function generateEStatementPdf(data: EStatementData): Promise<Buffe
 
     doc.text(`Period: ${data.periodLabel}`, 340, 110);
     doc.text(
-      `Generated: ${data.generatedAt.toLocaleDateString("en-NG", {
+      `Generated: ${data.generatedAt.toLocaleDateString(meta.locale, {
         year: "numeric",
         month: "short",
         day: "numeric",
@@ -77,7 +91,7 @@ export async function generateEStatementPdf(data: EStatementData): Promise<Buffe
       340,
       126,
     );
-    doc.text(`Currency: NGN (₦)`, 340, 142);
+    doc.text(`Currency: ${meta.code} (${meta.symbol})`, 340, 142);
 
     // Balance Summary Box
     doc
@@ -86,12 +100,12 @@ export async function generateEStatementPdf(data: EStatementData): Promise<Buffe
       .stroke("#cbd5e1");
 
     doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(10);
-    doc.text(`Opening Balance: ${formatBalance(data.openingBalance)}`, 55, 190);
-    doc.text(`Total Inflow (+): ${formatBalance(data.totalCredit)}`, 220, 190);
-    doc.text(`Total Outflow (-): ${formatBalance(data.totalDebit)}`, 380, 190);
+    doc.text(`Opening Balance: ${formatMoney(data.openingBalance, ccy)}`, 55, 190);
+    doc.text(`Total Inflow (+): ${formatMoney(data.totalCredit, ccy)}`, 220, 190);
+    doc.text(`Total Outflow (-): ${formatMoney(data.totalDebit, ccy)}`, 380, 190);
 
     doc.fillColor("#16a34a").font("Helvetica-Bold").fontSize(11);
-    doc.text(`Closing Balance: ${formatBalance(data.closingBalance)}`, 55, 210);
+    doc.text(`Closing Balance: ${formatMoney(data.closingBalance, ccy)}`, 55, 210);
 
     // Transactions Table Header
     let y = 245;
@@ -121,7 +135,7 @@ export async function generateEStatementPdf(data: EStatementData): Promise<Buffe
         const bg = idx % 2 === 0 ? "#ffffff" : "#f8fafc";
         doc.rect(40, y, doc.page.width - 80, 20).fill(bg);
 
-        const dateStr = tx.date.toLocaleDateString("en-NG", {
+        const dateStr = tx.date.toLocaleDateString(meta.locale, {
           month: "short",
           day: "2-digit",
         });
@@ -131,10 +145,10 @@ export async function generateEStatementPdf(data: EStatementData): Promise<Buffe
 
         if (tx.type === "credit") {
           doc.fillColor("#16a34a").text("CREDIT", 340, y + 5);
-          doc.text(`+${formatBalance(tx.amount)}`, 450, y + 5, { width: 90, align: "right" });
+          doc.text(`+${formatMoney(tx.amount, ccy)}`, 450, y + 5, { width: 90, align: "right" });
         } else {
           doc.fillColor("#dc2626").text("DEBIT", 340, y + 5);
-          doc.text(`-${formatBalance(tx.amount)}`, 450, y + 5, { width: 90, align: "right" });
+          doc.text(`-${formatMoney(tx.amount, ccy)}`, 450, y + 5, { width: 90, align: "right" });
         }
 
         y += 20;
@@ -275,8 +289,13 @@ export async function sendEStatement(phone: string, args: string[]): Promise<voi
   const closingBalance = wallet?.balance ?? 0;
   const openingBalance = Math.max(0, closingBalance - totalCredit + totalDebit);
 
+  const branding = await getBranding(member.cooperativeId);
+  const logoBuffer = await resolveCoopLogoBuffer(branding.logoUrl);
+
   const statementData: EStatementData = {
-    cooperativeName: member.cooperative.name,
+    cooperativeName: branding.displayName || member.cooperative.name,
+    currency: member.cooperative.currency,
+    logoBuffer,
     memberName: member.name,
     memberCode: member.code,
     memberPhone: member.phone,

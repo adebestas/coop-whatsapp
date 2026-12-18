@@ -10,6 +10,7 @@ export interface ProvisionCooperativeInput {
   code: string;
   state?: string;
   country?: string;
+  currency?: string;
   adminPhone: string;
   adminName?: string;
   /**
@@ -72,6 +73,7 @@ export async function provisionCooperative(
       adminPhone: input.adminPhone,
       state: input.state,
       country: input.country,
+      currency: input.currency,
       registrationNumber: input.registrationNumber,
     });
 

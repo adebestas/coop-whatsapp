@@ -1619,6 +1619,13 @@ export async function handleAdminCommand(
           });
           return true;
         }
+        if (key === "currency") {
+          await sendText({
+            to: phone,
+            text: "Currency is set automatically by country. Use: *setconfig country <ISO_CODE>*",
+          });
+          return true;
+        }
         const rule = getRule(key);
         if (!rule) {
           await sendText({ to: phone, text: `Unknown config key: *${key}*.` });

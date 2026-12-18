@@ -3,7 +3,7 @@ import { hashPin } from "../lib/security.js";
 import { recordReferral } from "./referrals.js";
 import { screenAndRecord } from "./screening.js";
 import { getRedis } from "../lib/cache.js";
-import { countryFromPhone, currencyForCountry } from "../lib/currency.js";
+import { countryFromPhone, currencyForCountry, normalizeCountryCode } from "../lib/currency.js";
 import type { Prisma } from "@prisma/client";
 
 /** Shape returned by `getMemberByPhone` (and therefore cached). */
@@ -324,15 +324,23 @@ export async function createCooperative(data: {
   state?: string;
   registrationNumber?: string;
   country?: string;
+  currency?: string;
 }) {
   if (!data.registrationNumber) {
     console.warn(
       `[compliance] Cooperative "${data.name}" created without a registration number. Registration number is required under CAMA for legal recognition.`,
     );
   }
+  const explicitCountry = normalizeCountryCode(data.country);
   const country =
-    data.country ?? (data.adminPhone ? countryFromPhone(data.adminPhone) : null) ?? "NG";
+    explicitCountry ?? (data.adminPhone ? countryFromPhone(data.adminPhone) : null) ?? "NG";
   const currency = currencyForCountry(country);
+  const requestedCurrency = data.currency?.trim().toUpperCase();
+  if (requestedCurrency && requestedCurrency !== currency) {
+    throw new Error(
+      `Currency ${requestedCurrency} does not match country ${country} (expected ${currency})`,
+    );
+  }
   return prisma.cooperative.create({
     data: {
       name: data.name,

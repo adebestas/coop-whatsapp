@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import PDFDocument from "pdfkit";
 import { prisma } from "../lib/prisma.js";
-import { formatBalance } from "./cooperative.js";
+import { formatMoney } from "../lib/currency.js";
+import { getBranding, resolveCoopLogoBuffer } from "./coop-config.js";
 import { sendDocument } from "../lib/messaging.js";
 import { maskId } from "../lib/security.js";
 
@@ -11,6 +12,7 @@ export interface ReceiptData {
   amount: number; // in kobo
   currency?: string;
   cooperativeName: string;
+  logoBuffer?: Buffer | null;
   memberName: string;
   memberPhone: string;
   date: Date;
@@ -48,6 +50,13 @@ export async function generateReceiptPdf(data: ReceiptData): Promise<Buffer> {
 
     // Header banner
     doc.rect(0, 0, doc.page.width, 54).fill("#0f172a");
+    if (data.logoBuffer) {
+      try {
+        doc.image(data.logoBuffer, 16, 11, { fit: [32, 32] });
+      } catch {
+        /* ignore invalid raster image */
+      }
+    }
     doc
       .fillColor("#ffffff")
       .fontSize(16)
@@ -70,7 +79,7 @@ export async function generateReceiptPdf(data: ReceiptData): Promise<Buffer> {
       .fillColor("#0f172a")
       .fontSize(22)
       .font("Helvetica-Bold")
-      .text(formatBalance(data.amount), 36, 108, { align: "center" });
+      .text(formatMoney(data.amount, currency), 36, 108, { align: "center" });
     doc
       .fillColor("#16a34a")
       .fontSize(10)
@@ -161,6 +170,16 @@ export async function getMemberReceiptData(
   });
   if (!member) return null;
 
+  const branding = await getBranding(member.cooperativeId);
+  const logoBuffer = await resolveCoopLogoBuffer(branding.logoUrl);
+  const baseMeta = {
+    currency: member.cooperative.currency,
+    cooperativeName: branding.displayName || member.cooperative.name,
+    logoBuffer,
+    memberName: member.name,
+    memberPhone: member.phone,
+  };
+
   // If specific reference supplied, check contribution or payout or withdrawal
   if (reference) {
     const contribution = await prisma.contribution.findFirst({
@@ -168,12 +187,10 @@ export async function getMemberReceiptData(
     });
     if (contribution) {
       return {
+        ...baseMeta,
         reference: contribution.reference,
         type: "deposit",
         amount: contribution.amount,
-        cooperativeName: member.cooperative.name,
-        memberName: member.name,
-        memberPhone: member.phone,
         date: contribution.paidAt ?? contribution.createdAt,
       };
     }
@@ -183,12 +200,10 @@ export async function getMemberReceiptData(
     });
     if (withdrawal) {
       return {
+        ...baseMeta,
         reference: `WDR-${withdrawal.id.slice(-8)}`,
         type: "withdrawal",
         amount: withdrawal.amount,
-        cooperativeName: member.cooperative.name,
-        memberName: member.name,
-        memberPhone: member.phone,
         date: withdrawal.finalizedAt ?? withdrawal.createdAt,
         recipientAccount: withdrawal.bankAccountNumber,
         recipientBank: withdrawal.bankName ?? withdrawal.bankCode,
@@ -215,23 +230,19 @@ export async function getMemberReceiptData(
     (!latestWithdrawal || latestContribution.createdAt >= latestWithdrawal.createdAt)
   ) {
     return {
+      ...baseMeta,
       reference: latestContribution.reference,
       type: "deposit",
       amount: latestContribution.amount,
-      cooperativeName: member.cooperative.name,
-      memberName: member.name,
-      memberPhone: member.phone,
       date: latestContribution.paidAt ?? latestContribution.createdAt,
     };
   }
 
   return {
+    ...baseMeta,
     reference: `WDR-${latestWithdrawal!.id.slice(-8)}`,
     type: "withdrawal",
     amount: latestWithdrawal!.amount,
-    cooperativeName: member.cooperative.name,
-    memberName: member.name,
-    memberPhone: member.phone,
     date: latestWithdrawal!.finalizedAt ?? latestWithdrawal!.createdAt,
     recipientAccount: latestWithdrawal!.bankAccountNumber,
     recipientBank: latestWithdrawal!.bankName ?? latestWithdrawal!.bankCode,
@@ -244,7 +255,7 @@ export async function getMemberReceiptData(
 export async function sendReceipt(to: string, receipt: ReceiptData): Promise<boolean> {
   const pdfBuffer = await generateReceiptPdf(receipt);
   const filename = `receipt_${receipt.reference.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf`;
-  const caption = `🧾 *Transaction Receipt — ${receipt.reference}*\nAmount: ${formatBalance(receipt.amount)}\nStatus: Successful`;
+  const caption = `🧾 *Transaction Receipt — ${receipt.reference}*\nAmount: ${formatMoney(receipt.amount, receipt.currency ?? "NGN")}\nStatus: Successful`;
 
   return sendDocument({
     to,

@@ -12,6 +12,19 @@
   const API_BASE = "/api/developer";
   const STORAGE_ADMIN = "coop_dev_admin";
   const STORAGE_THEME = "coop_theme";
+  const COUNTRY_META = {
+    NG: { label: "Nigeria (NG)", currency: "NGN", display: "NGN (₦)" },
+    GH: { label: "Ghana (GH)", currency: "GHS", display: "GHS (₵)" },
+    KE: { label: "Kenya (KE)", currency: "KES", display: "KES (KSh)" },
+    ZA: { label: "South Africa (ZA)", currency: "ZAR", display: "ZAR (R)" },
+    US: { label: "United States (US)", currency: "USD", display: "USD ($)" },
+    UG: { label: "Uganda (UG)", currency: "UGX", display: "UGX (USh)" },
+    TZ: { label: "Tanzania (TZ)", currency: "TZS", display: "TZS (TSh)" },
+    RW: { label: "Rwanda (RW)", currency: "RWF", display: "RWF (FRw)" },
+    SN: { label: "Senegal (SN)", currency: "XOF", display: "XOF (CFA)" },
+    ZM: { label: "Zambia (ZM)", currency: "ZMW", display: "ZMW (ZK)" },
+    MW: { label: "Malawi (MW)", currency: "MWK", display: "MWK (MK)" },
+  };
 
   // ---- State ----
   let me = null;
@@ -624,6 +637,8 @@
     const el = document.getElementById("pageContent");
     if (!coopDetail) return;
     const coop = coopDetail.cooperative || {};
+    const branding = coopDetail.branding || {};
+    const logoSrc = safeLogoSrc(branding.logoUrl);
     setText("pageTitle", coop.name || "Cooperative");
 
     el.innerHTML = `
@@ -631,6 +646,7 @@
         <div class="card-header">
           <div class="coop-heading">
             <button class="btn btn-ghost btn-sm" data-action="backToCoops">← Back</button>
+            ${logoSrc ? `<img src="${esc(logoSrc)}" alt="${esc(coop.name || "Coop")} logo" class="coop-logo-thumb">` : ""}
             <span class="card-title">${esc(coop.name || "—")}</span>
             <span class="dev-code">${esc(coop.code || "")}</span>
             ${coopDetail.stats?.isSandbox ? '<span class="sandbox-list-tag">Sandbox</span>' : ""}
@@ -705,6 +721,7 @@
             <tbody>
               <tr><td class="text-muted">Status</td><td>${coopStatusBadge(coop.status)}</td></tr>
               <tr><td class="text-muted">Plan</td><td>${esc((coopDetail.stats || {}).plan || "—")}</td></tr>
+              <tr><td class="text-muted">Country / Currency</td><td>${esc(coop.country || "NG")} · <strong>${esc(coop.currency || "NGN")}</strong></td></tr>
               <tr><td class="text-muted">State</td><td>${esc(coop.state || "—")}</td></tr>
               <tr><td class="text-muted">Created</td><td>${date(coop.createdAt)}</td></tr>
               <tr><td class="text-muted">Last activity</td><td>${date(s.lastActivityAt)}</td></tr>
@@ -720,6 +737,13 @@
               <tr><td class="text-muted">DPO</td><td>${esc([coop.dpoName, coop.dpoPhone, coop.dpoEmail].filter(Boolean).join(" · ") || "—")}</td></tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div class="card mb-6">
+        <div class="card-header"><span class="card-title">Cooperative logo &amp; branding</span></div>
+        <div class="card-body">
+          ${renderLogoBrandingCard(coop)}
         </div>
       </div>
 
@@ -756,6 +780,52 @@
         <div class="card-header"><span class="card-title">Controls</span></div>
         <div class="card-body">
           <div class="flex gap-2">${control}</div>
+        </div>
+      </div>`;
+  }
+
+  function safeLogoSrc(url) {
+    if (typeof url !== "string") return "";
+    const trimmed = url.trim();
+    if (
+      trimmed.startsWith("data:image/") ||
+      trimmed.startsWith("https://") ||
+      trimmed.startsWith("/")
+    ) {
+      return trimmed;
+    }
+    return "";
+  }
+
+  function renderLogoBrandingCard(coop) {
+    const branding = coopDetail.branding || {};
+    const logoSrc = safeLogoSrc(branding.logoUrl);
+    const initials = (coop.name || "C").trim().slice(0, 2).toUpperCase();
+    const dis = readOnly ? "disabled" : "";
+    const previewHtml = logoSrc
+      ? `<img id="coopLogoPreviewImg" src="${esc(logoSrc)}" alt="${esc(coop.name || "Coop")} logo">`
+      : `<span id="coopLogoPlaceholder">${esc(initials)}</span>`;
+
+    return `
+      <div class="coop-logo-row">
+        <div class="coop-logo-preview" id="coopLogoPreview">${previewHtml}</div>
+        <div class="coop-logo-controls">
+          <p class="text-sm text-muted mb-3">
+            Used across this cooperative's admin dashboard, receipts, statements and certificates.
+            PNG, JPG, GIF, WebP or SVG up to 2 MB.
+          </p>
+          ${
+            readOnly
+              ? '<span class="text-muted text-sm">Support role is read-only.</span>'
+              : `<div class="form-inline">
+                  <div class="form-field">
+                    <label for="coopLogoFile">Logo image</label>
+                    <input type="file" id="coopLogoFile" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" data-action-change="previewCoopLogo" ${dis}>
+                  </div>
+                  <button class="btn btn-primary btn-sm" data-action="uploadCoopLogo" data-arg="${esc(coop.id)}">Upload logo</button>
+                  ${logoSrc ? `<button class="btn btn-secondary btn-sm" data-action="removeCoopLogo" data-arg="${esc(coop.id)}">Remove logo</button>` : ""}
+                </div>`
+          }
         </div>
       </div>`;
   }
@@ -1676,6 +1746,71 @@
     }
   };
 
+  window.previewCoopLogo = function (_arg, _event, el) {
+    const file = el?.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast("Logo file must be 2 MB or smaller", "error");
+      el.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = function () {
+      const dataUrl = typeof reader.result === "string" ? safeLogoSrc(reader.result) : "";
+      const box = document.getElementById("coopLogoPreview");
+      if (box && dataUrl) {
+        box.innerHTML = `<img id="coopLogoPreviewImg" src="${esc(dataUrl)}" alt="Preview logo">`;
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  window.uploadCoopLogo = async function (coopId) {
+    const input = document.getElementById("coopLogoFile");
+    const file = input?.files?.[0];
+    if (!file) {
+      toast("Choose a logo image first", "error");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      toast("Logo file must be 2 MB or smaller", "error");
+      return;
+    }
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read file"));
+        reader.readAsDataURL(file);
+      });
+      const res = await api(`/coops/${coopId}/logo`, {
+        method: "POST",
+        body: { filename: file.name, data: dataUrl },
+      });
+      if (coopDetail && coopDetail.cooperative?.id === coopId) {
+        coopDetail.branding = { ...(coopDetail.branding || {}), logoUrl: res.logoUrl };
+      }
+      toast("Cooperative logo updated", "success");
+      renderCoopShell();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  window.removeCoopLogo = async function (coopId) {
+    if (!confirm("Remove this cooperative's logo?")) return;
+    try {
+      await api(`/coops/${coopId}/logo`, { method: "DELETE" });
+      if (coopDetail && coopDetail.cooperative?.id === coopId) {
+        coopDetail.branding = { ...(coopDetail.branding || {}), logoUrl: null };
+      }
+      toast("Cooperative logo removed", "success");
+      renderCoopShell();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
   window.saveCoopCompliance = async function (id) {
     const val = (elId) => {
       const v = (document.getElementById(elId)?.value || "").trim();
@@ -1916,6 +2051,12 @@
   //  Create coop
   // ============================================================
   function renderCreateCoop(el) {
+    const countryOpts = Object.entries(COUNTRY_META)
+      .map(
+        ([code, info]) =>
+          `<option value="${esc(code)}"${code === "NG" ? " selected" : ""}>${esc(info.label)}</option>`,
+      )
+      .join("");
     el.innerHTML = `
       <div class="card" style="max-width:720px;">
         <div class="card-header"><span class="card-title">Provision a new cooperative</span></div>
@@ -1923,6 +2064,12 @@
           <div class="form-inline">
             <div class="form-field" style="flex:1; min-width:220px;"><label>Cooperative name</label><input id="coopName" placeholder="e.g. Lagos Teachers Coop"></div>
             <div class="form-field"><label>Code</label><input id="coopCode" placeholder="e.g. LTC01" style="text-transform:uppercase;"></div>
+            <div class="form-field"><label>Country</label>
+              <select id="coopCountry" data-action-change="updateCreateCoopCurrency">${countryOpts}</select>
+            </div>
+            <div class="form-field"><label>Currency (set by country)</label>
+              <input id="coopCurrencyPreview" value="${esc(COUNTRY_META.NG.display)}" readonly>
+            </div>
             <div class="form-field"><label>State</label><input id="coopState" placeholder="e.g. Lagos"></div>
             <div class="form-field"><label>Reg. number (optional)</label><input id="coopReg" placeholder="e.g. EK/12345"></div>
           </div>
@@ -1939,9 +2086,16 @@
       </div>`;
   }
 
+  window.updateCreateCoopCurrency = function () {
+    const code = (document.getElementById("coopCountry")?.value || "NG").toUpperCase();
+    const out = document.getElementById("coopCurrencyPreview");
+    if (out) out.value = (COUNTRY_META[code] || COUNTRY_META.NG).display;
+  };
+
   window.createCoop = async function () {
     const name = (document.getElementById("coopName")?.value || "").trim();
     const code = (document.getElementById("coopCode")?.value || "").trim().toUpperCase();
+    const country = (document.getElementById("coopCountry")?.value || "NG").trim().toUpperCase();
     const state = (document.getElementById("coopState")?.value || "").trim();
     const registrationNumber = (document.getElementById("coopReg")?.value || "").trim();
     const saName = (document.getElementById("saName")?.value || "").trim();
@@ -1964,6 +2118,7 @@
         body: {
           name,
           code,
+          country,
           state: state || undefined,
           registrationNumber: registrationNumber || undefined,
           superAdmin: { name: saName || undefined, phone: saPhone },
