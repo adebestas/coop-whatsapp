@@ -4,6 +4,7 @@ import {
   sendFlowMessage,
   sendDocument as sendWhatsAppDocument,
   sendInteractiveButtons,
+  sendTemplateMessage,
 } from "./whatsapp.js";
 import {
   sendTelegramMessage,
@@ -92,16 +93,26 @@ async function sendTextNow(params: { to: string; text: string }): Promise<boolea
     return true;
   }
 
-  // WhatsApp 24-hour session window check
+  // WhatsApp 24-hour session window check: free-form messages outside 24h are
+  // rejected by Meta, so use a pre-approved Utility template or SMS fallback.
   if (!to.startsWith("tg:")) {
     const session = await prisma.session.findUnique({ where: { phone: to } });
     if (session?.lastInboundAt) {
       const elapsed = Date.now() - session.lastInboundAt.getTime();
       if (elapsed > WHATSAPP_SESSION_WINDOW_MS) {
-        await sendWhatsApp({
-          to,
-          text: "Hi! To receive messages from your cooperative, please send any message to re-activate.",
-        });
+        const templateName = process.env.WHATSAPP_UTILITY_TEMPLATE_NAME?.trim();
+        if (templateName) {
+          const sentTemplate = await sendTemplateMessage({
+            to,
+            templateName,
+            bodyParams: [text.slice(0, 1024)],
+          });
+          if (sentTemplate) return true;
+        }
+        if (await sendSmsFallback(to, text)) return true;
+        console.warn(
+          "[messaging] WhatsApp 24h window expired and no template or SMS fallback succeeded",
+        );
         return false;
       }
     }
@@ -286,4 +297,40 @@ export async function sendLongText(params: { to: string; text: string }): Promis
   }
   if (current.trim()) await sendText({ to: params.to, text: current.trim() });
   return true;
+}
+
+/**
+ * Fallback SMS delivery via Termii when a WhatsApp 24h session window has
+ * expired and no WhatsApp Utility template is configured/delivered.
+ */
+export async function sendSmsFallback(to: string, text: string): Promise<boolean> {
+  const apiKey = process.env.TERMII_API_KEY?.trim();
+  if (!apiKey || to.startsWith("tg:")) return false;
+
+  const baseUrl = (process.env.TERMII_BASE_URL ?? "https://api.ng.termii.com").replace(/\/$/, "");
+  const sender = process.env.TERMII_SENDER_ID ?? "CoopApp";
+  const smsText = text.replace(/[*_~`]/g, "").slice(0, 480);
+
+  try {
+    const res = await fetch(`${baseUrl}/api/sms/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        to,
+        from: sender,
+        sms: smsText,
+        type: "plain",
+        channel: "generic",
+        api_key: apiKey,
+      }),
+    });
+    if (!res.ok) {
+      console.error(`[sms] Termii fallback failed (${res.status})`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error("[sms] Termii fallback error:", err);
+    return false;
+  }
 }

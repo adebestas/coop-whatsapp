@@ -34,6 +34,7 @@ vi.mock("../src/lib/whatsapp.js", () => ({
   sendFlowMessage: vi.fn().mockResolvedValue(true),
   sendDocument: vi.fn().mockResolvedValue(true),
   sendInteractiveButtons: vi.fn().mockResolvedValue(true),
+  sendTemplateMessage: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("../src/lib/telegram.js", async (importOriginal) => {
@@ -56,6 +57,15 @@ vi.mock("../src/lib/messaging.js", async (importOriginal) => {
     sendSecurePrompt: vi.fn(actual.sendSecurePrompt),
     notifyMember: vi.fn(actual.notifyMember),
     sendDocument: vi.fn(actual.sendDocument),
+  };
+});
+
+vi.mock("../src/lib/s3.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/s3.js")>();
+  return {
+    ...actual,
+    uploadToS3: vi.fn(actual.uploadToS3),
+    uploadBufferToS3: vi.fn(actual.uploadBufferToS3),
   };
 });
 

@@ -17,6 +17,7 @@
     "prisma:push:local": "prisma db push --schema prisma/schema.local.prisma",
     "typecheck": "tsc --noEmit",
     "preflight": "node scripts/production-preflight.mjs",
+    "backup:drill": "node scripts/backup-restore-drill.mjs",
     "pretest": "node scripts/prisma-generate.mjs --local",
     "test": "vitest run",
     "lint": "eslint src/ tests/ scripts/",
@@ -72,6 +73,7 @@
   "overrides": {
     "deepmerge-ts": "^8.0.2",
     "uuid": "^11.1.1",
-    "effect": "^3.22.5"
+    "effect": "^3.22.5",
+    "unzipper": "^0.12.5"
   }
 }

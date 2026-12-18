@@ -161,4 +161,11 @@ describe("backup script fail-closed guard", () => {
     expect(backupSh).toContain("openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt");
     expect(backupSh).toContain("chmod 600");
   });
+
+  it("provides a restore drill script that requires SCRATCH_DATABASE_URL and decrypts .enc backups", () => {
+    const drill = readFileSync(path.join(repoRoot, "scripts", "backup-restore-drill.mjs"), "utf8");
+    expect(drill).toContain("SCRATCH_DATABASE_URL");
+    expect(drill).toContain("BACKUP_ENCRYPTION_KEY");
+    expect(drill).toContain("pg_restore");
+  });
 });
