@@ -210,3 +210,58 @@ export async function sendInteractiveButtons({
   }
   return true;
 }
+
+export interface SendTemplateParams {
+  to: string;
+  templateName: string;
+  languageCode?: string;
+  bodyParams?: string[];
+}
+
+/**
+ * Send a pre-approved WhatsApp Utility/HSM template message.
+ * Required by Meta when messaging members outside the 24-hour session window.
+ */
+export async function sendTemplateMessage({
+  to,
+  templateName,
+  languageCode = "en",
+  bodyParams = [],
+}: SendTemplateParams): Promise<boolean> {
+  const url = `${API_BASE}/${config.whatsapp.phoneNumberId}/messages`;
+  const components =
+    bodyParams.length > 0
+      ? [
+          {
+            type: "body",
+            parameters: bodyParams.map((text) => ({ type: "text", text: text.slice(0, 1024) })),
+          },
+        ]
+      : undefined;
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${config.whatsapp.token}`,
+    },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "template",
+      template: {
+        name: templateName,
+        language: { code: languageCode },
+        ...(components ? { components } : {}),
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text();
+    console.error(`[whatsapp] template send failed (${res.status}): ${errBody}`);
+    return false;
+  }
+  return true;
+}

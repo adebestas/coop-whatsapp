@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { prisma } from "../lib/prisma.js";
 import { renderCertificatePdf } from "../services/literacy-certificate.js";
+import { getBranding, resolveCoopLogoBuffer } from "../services/coop-config.js";
 
 /**
  * Public certificate verification. Intentionally unauthenticated so a member can
@@ -30,6 +31,9 @@ export const certificateRoutes = (app: FastifyInstance): void => {
         return reply.code(404).send({ error: "Not found" });
       }
 
+      const branding = await getBranding(cert.cooperativeId);
+      const logoBuffer = await resolveCoopLogoBuffer(branding.logoUrl);
+
       const pdf = await renderCertificatePdf(
         {
           referenceCode: cert.referenceCode,
@@ -38,7 +42,7 @@ export const certificateRoutes = (app: FastifyInstance): void => {
           issuedAt: cert.issuedAt,
         },
         { name: cert.member.name, code: cert.member.code },
-        { displayName: cert.cooperative.name },
+        { displayName: branding.displayName || cert.cooperative.name, logoBuffer },
       );
 
       return reply

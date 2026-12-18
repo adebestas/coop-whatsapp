@@ -1,10 +1,17 @@
 import { prisma } from "../lib/prisma.js";
-import { listCooperativeIds, withCoopContext } from "../lib/tenant-context.js";
+import { invalidateCoopMeta, listCooperativeIds, withCoopContext } from "../lib/tenant-context.js";
 import { sendText } from "../lib/messaging.js";
 import { normalizePhone } from "../lib/phones.js";
 import { cacheDel } from "../lib/cache.js";
+import {
+  COUNTRY_CURRENCY,
+  currencyForCountry,
+  isSupportedCountry,
+  normalizeCountryCode,
+} from "../lib/currency.js";
 import { getRule } from "../lib/rule-registry.js";
 import { platformPolicyVersion } from "./platform-policy-store.js";
+import { uploadBufferToS3 } from "../lib/s3.js";
 import {
   provisionCooperative,
   addCoopAdmin,
@@ -12,6 +19,7 @@ import {
   type AddCoopAdminResult,
   type ProvisionCooperativeResult,
 } from "./cooperative-provisioning.js";
+import { getBranding, type BrandingConfig } from "./coop-config.js";
 import { getEffectiveConfig } from "./platform-policy.js";
 import { writePlatformAudit } from "./platform-audit.js";
 
@@ -39,6 +47,7 @@ export interface CreateCoopInput {
   code: string;
   state?: string;
   country?: string;
+  currency?: string;
   /** Console shape: the first super-admin. */
   superAdmin?: { name?: string; phone: string };
   /** Provisioning shape (chat flow parity). */
@@ -100,11 +109,36 @@ export async function createCoop(
     input.registrationNumber,
   );
 
+  let country: string | undefined;
+  if (input.country !== undefined && input.country !== "") {
+    const iso = normalizeCountryCode(input.country);
+    if (!iso || !isSupportedCountry(iso)) {
+      throw new ComplianceInputError(
+        `Unsupported country "${input.country}". Supported: ${Object.keys(COUNTRY_CURRENCY).join(", ")}`,
+      );
+    }
+    country = iso;
+  }
+
+  let currency: string | undefined;
+  if (input.currency !== undefined && input.currency !== "") {
+    const reqCcy = input.currency.trim().toUpperCase();
+    const effectiveCountry = country ?? "NG";
+    const expectedCcy = currencyForCountry(effectiveCountry);
+    if (reqCcy !== expectedCcy) {
+      throw new ComplianceInputError(
+        `Currency "${reqCcy}" does not match country "${effectiveCountry}" (expected "${expectedCcy}")`,
+      );
+    }
+    currency = expectedCcy;
+  }
+
   const result = await provisionCooperative({
     name: input.name,
     code: input.code,
     state: input.state,
-    country: input.country,
+    country,
+    currency,
     adminPhone,
     adminName: input.superAdmin?.name ?? input.adminName,
     registrationNumber: registrationNumber ?? undefined,
@@ -142,6 +176,7 @@ export interface CoopAdminView {
  */
 export async function getCoopDetail(id: string): Promise<{
   cooperative: Awaited<ReturnType<typeof prisma.cooperative.findUnique>>;
+  branding: BrandingConfig;
   admins: CoopAdminView[];
   config: Awaited<ReturnType<typeof getEffectiveConfig>>["config"];
   meta: Awaited<ReturnType<typeof getEffectiveConfig>>["meta"];
@@ -164,8 +199,11 @@ export async function getCoopDetail(id: string): Promise<{
       orderBy: { createdAt: "asc" },
     });
     const rawConfig = await prisma.cooperativeConfig.findUnique({ where: { cooperativeId: id } });
-    const { config, meta } = await getEffectiveConfig(id);
-    return { cooperative, admins, config, meta, rawConfig };
+    const [{ config, meta }, branding] = await Promise.all([
+      getEffectiveConfig(id),
+      getBranding(id),
+    ]);
+    return { cooperative, branding, admins, config, meta, rawConfig };
   });
 }
 
@@ -492,10 +530,41 @@ export async function setCoopConfig(
     }
     coopData.status = input.status;
   }
+  if (input.country !== undefined) {
+    const iso = typeof input.country === "string" ? normalizeCountryCode(input.country) : null;
+    if (!iso || !isSupportedCountry(iso)) {
+      throw new ComplianceInputError(
+        `Unsupported country "${String(input.country)}". Supported: ${Object.keys(COUNTRY_CURRENCY).join(", ")}`,
+      );
+    }
+    if (iso !== existingCoop.country) {
+      const moved = await withCoopContext(coopId, () =>
+        prisma.journalEntry.count({ where: { cooperativeId: coopId } }),
+      );
+      if (moved > 0) {
+        throw new ComplianceInputError(
+          "country cannot be changed after money has moved in this cooperative",
+        );
+      }
+    }
+    coopData.country = iso;
+    coopData.currency = currencyForCountry(iso);
+  }
+  if (input.currency !== undefined) {
+    const targetCountry = (coopData.country as string | undefined) ?? existingCoop.country;
+    const expectedCurrency = currencyForCountry(targetCountry);
+    const reqCcy = typeof input.currency === "string" ? input.currency.trim().toUpperCase() : "";
+    if (reqCcy !== expectedCurrency) {
+      throw new ComplianceInputError(
+        `currency is determined by country (${targetCountry} → ${expectedCurrency}) and cannot be overridden`,
+      );
+    }
+  }
   if (Object.keys(coopData).length > 0) {
     await withCoopContext(coopId, () =>
       prisma.cooperative.update({ where: { id: coopId }, data: coopData }),
     );
+    invalidateCoopMeta(coopId);
   }
 
   const configUpdates: Record<string, unknown> = {};
@@ -566,4 +635,150 @@ export async function setCoopConfig(
     meta: updatedDetail!.meta,
     rawConfig: updatedDetail!.rawConfig,
   };
+}
+
+// ---- Cooperative logo upload ----
+
+/** Maximum logo file size: 2 MB. */
+const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+
+/** Allowed image MIME types / extensions. */
+const ALLOWED_LOGO_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]);
+
+export interface UploadCoopLogoResult {
+  ok: boolean;
+  logoUrl: string;
+  stored: boolean; // true when persisted to S3; false when S3 is unconfigured (URL is a data-URI)
+}
+
+/**
+ * Upload an image buffer as the cooperative's logo.
+ *
+ * - Validates extension and size at the boundary.
+ * - If S3 is configured, uploads to `logos/<coopId>/<filename>` and stores the
+ *   public (or proxy) URL on `BrandingConfig.logoUrl`.
+ * - If S3 is NOT configured (local/dev), stores a `data:` URI so callers still
+ *   get a usable URL without crashing.
+ * - Writes a platform audit entry for every successful update.
+ */
+export async function uploadCoopLogo(
+  coopId: string,
+  buffer: Buffer,
+  filename: string,
+  actor?: PlatformActor,
+): Promise<UploadCoopLogoResult> {
+  const coop = await withCoopContext(coopId, () =>
+    prisma.cooperative.findUnique({ where: { id: coopId }, select: { id: true, name: true } }),
+  );
+  if (!coop) {
+    throw new ComplianceInputError("cooperative not found");
+  }
+
+  const ext = (filename.split(".").pop() ?? "").toLowerCase();
+  if (!ALLOWED_LOGO_EXTENSIONS.has(ext)) {
+    throw new ComplianceInputError(
+      `Unsupported logo format ".${ext}" — use png, jpg, jpeg, gif, webp or svg`,
+    );
+  }
+
+  if (buffer.byteLength === 0) {
+    throw new ComplianceInputError("Logo file is empty");
+  }
+
+  if (buffer.byteLength > MAX_LOGO_BYTES) {
+    throw new ComplianceInputError("Logo file too large (max 2 MB)");
+  }
+
+  const contentType =
+    ext === "svg"
+      ? "image/svg+xml"
+      : ext === "webp"
+        ? "image/webp"
+        : ext === "gif"
+          ? "image/gif"
+          : ext === "png"
+            ? "image/png"
+            : "image/jpeg";
+
+  // Deterministic S3 key: one file per coop (overwrites old logo automatically).
+  const safeName = `logo.${ext}`;
+  const key = `logos/${coopId}/${safeName}`;
+
+  let logoUrl: string;
+  let stored = false;
+
+  const uploaded = await uploadBufferToS3(buffer, key, contentType);
+  if (uploaded) {
+    // Build the public URL from the same env the backup bucket uses.
+    const bucket = process.env.BACKUP_BUCKET ?? "";
+    const endpoint = process.env.BACKUP_ENDPOINT ?? "";
+    const region = process.env.BACKUP_REGION ?? "eu-west-1";
+    logoUrl = endpoint
+      ? `${endpoint}/${bucket}/${key}`
+      : `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
+    stored = true;
+  } else {
+    // Fallback: store as data-URI so the logo is still usable in dev/sandbox.
+    logoUrl = `data:${contentType};base64,${buffer.toString("base64")}`;
+  }
+
+  await withCoopContext(coopId, () =>
+    prisma.brandingConfig.upsert({
+      where: { cooperativeId: coopId },
+      create: { cooperativeId: coopId, displayName: coop.name, logoUrl },
+      update: { logoUrl },
+    }),
+  );
+  await cacheDel(`branding:${coopId}`);
+
+  if (actor) {
+    await writePlatformAudit({
+      actorId: actor.id,
+      actorPhone: actor.phone,
+      actorRole: actor.role,
+      action: "coop.logo.upload",
+      cooperativeId: coopId,
+      targetType: "cooperative",
+      targetId: coopId,
+      detail: JSON.stringify({ filename, stored, bytes: buffer.byteLength }),
+    });
+  }
+
+  return { ok: true, logoUrl, stored };
+}
+
+/** Clear a cooperative's uploaded logo and invalidate its branding cache. */
+export async function removeCoopLogo(
+  coopId: string,
+  actor?: PlatformActor,
+): Promise<{ ok: boolean }> {
+  const coop = await withCoopContext(coopId, () =>
+    prisma.cooperative.findUnique({ where: { id: coopId }, select: { id: true, name: true } }),
+  );
+  if (!coop) {
+    throw new ComplianceInputError("cooperative not found");
+  }
+
+  await withCoopContext(coopId, () =>
+    prisma.brandingConfig.upsert({
+      where: { cooperativeId: coopId },
+      create: { cooperativeId: coopId, displayName: coop.name, logoUrl: null },
+      update: { logoUrl: null },
+    }),
+  );
+  await cacheDel(`branding:${coopId}`);
+
+  if (actor) {
+    await writePlatformAudit({
+      actorId: actor.id,
+      actorPhone: actor.phone,
+      actorRole: actor.role,
+      action: "coop.logo.remove",
+      cooperativeId: coopId,
+      targetType: "cooperative",
+      targetId: coopId,
+    });
+  }
+
+  return { ok: true };
 }

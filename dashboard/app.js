@@ -87,12 +87,46 @@
     return getMemberRole() === 'superadmin';
   }
 
+  function safeLogoSrc(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (
+      trimmed.startsWith('data:image/') ||
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('/')
+    ) {
+      return trimmed;
+    }
+    return '';
+  }
+
+  function applyCoopBranding(branding, coop) {
+    const name = branding?.displayName || coop?.name || 'Cooperative';
+    const nameEl = document.getElementById('coopName');
+    if (nameEl) nameEl.textContent = name;
+
+    const logoUrl = safeLogoSrc(branding?.logoUrl ?? coop?.logoUrl);
+    const imgEl = document.getElementById('coopLogoImg');
+    const defEl = document.getElementById('coopLogoDefault');
+    if (imgEl && defEl) {
+      if (logoUrl) {
+        imgEl.src = logoUrl;
+        imgEl.hidden = false;
+        defEl.style.display = 'none';
+      } else {
+        imgEl.removeAttribute('src');
+        imgEl.hidden = true;
+        defEl.style.display = '';
+      }
+    }
+  }
+
   function loadUserInfo() {
     const member = getMember();
     if (!member) return;
     document.getElementById('userName').textContent = member.name || 'Admin';
     document.getElementById('userAvatar').textContent = (member.name || 'A').charAt(0).toUpperCase();
-    document.getElementById('coopName').textContent = member.cooperative?.name || 'Cooperative';
+    applyCoopBranding(null, member.cooperative);
     const roleText = member.role === 'superadmin' ? 'Super Admin' : member.role === 'admin' ? 'Administrator' : 'Member';
     const roleEl = document.querySelector('.user-role');
     if (roleEl) roleEl.textContent = roleText;
@@ -310,6 +344,9 @@
       overviewData = overview;
       contributionsData = contributions;
       loansData = loans;
+      if (overview.branding) {
+        applyCoopBranding(overview.branding, getMember()?.cooperative);
+      }
 
       // Stats
       document.getElementById('statsGrid').innerHTML = `

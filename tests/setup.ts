@@ -34,6 +34,7 @@ vi.mock("../src/lib/whatsapp.js", () => ({
   sendFlowMessage: vi.fn().mockResolvedValue(true),
   sendDocument: vi.fn().mockResolvedValue(true),
   sendInteractiveButtons: vi.fn().mockResolvedValue(true),
+  sendTemplateMessage: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("../src/lib/telegram.js", async (importOriginal) => {
@@ -56,6 +57,15 @@ vi.mock("../src/lib/messaging.js", async (importOriginal) => {
     sendSecurePrompt: vi.fn(actual.sendSecurePrompt),
     notifyMember: vi.fn(actual.notifyMember),
     sendDocument: vi.fn(actual.sendDocument),
+  };
+});
+
+vi.mock("../src/lib/s3.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/s3.js")>();
+  return {
+    ...actual,
+    uploadToS3: vi.fn(actual.uploadToS3),
+    uploadBufferToS3: vi.fn(actual.uploadBufferToS3),
   };
 });
 
@@ -271,6 +281,15 @@ export async function cleanupDatabase(): Promise<void> {
 }
 
 /**
+ * Delete every row from the named Prisma models, in the order given.
+ * Callers list children before parents so foreign keys stay satisfied.
+ */
+export async function deleteTables(tables: readonly string[]): Promise<void> {
+  const delegates = prisma as unknown as Record<string, { deleteMany: () => Promise<unknown> }>;
+  for (const table of tables) await delegates[table].deleteMany();
+}
+
+/**
  * Reset auto-increment IDs (PostgreSQL only)
  */
 export async function resetAutoIncrement(): Promise<void> {
@@ -310,9 +329,10 @@ export async function expectError(
   try {
     await fn();
     throw new Error("Expected an error to be thrown");
-  } catch (err: any) {
-    if (expectedMessage && !err.message.includes(expectedMessage)) {
-      throw new Error(`Expected "${expectedMessage}" but got "${err.message}"`, { cause: err });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (expectedMessage && !message.includes(expectedMessage)) {
+      throw new Error(`Expected "${expectedMessage}" but got "${message}"`, { cause: err });
     }
   }
 }

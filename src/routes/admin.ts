@@ -20,6 +20,7 @@ import { requestPhoneOtp, verifyPhoneOtp } from "../lib/phone-otp.js";
 import { rejectDisposableEmail } from "../lib/disposable-emails.js";
 import { forbiddenFieldsIn } from "../lib/pick.js";
 import { notifyMember } from "../lib/messaging.js";
+import { getBranding } from "../services/coop-config.js";
 import {
   sign,
   revokeToken,
@@ -280,6 +281,9 @@ export async function adminApiRoutes(app: FastifyInstance) {
 
     const token = sign(phone, member.cooperative.id, member.role);
     setAuthCookie(reply, token);
+    const branding = await withCoopContext(member.cooperative.id, () =>
+      getBranding(member.cooperative.id),
+    );
     return {
       member: {
         id: member.id,
@@ -293,6 +297,7 @@ export async function adminApiRoutes(app: FastifyInstance) {
           state: member.cooperative.state,
           country: member.cooperative.country,
           currency: member.cooperative.currency,
+          logoUrl: branding.logoUrl,
         },
       },
     };
@@ -524,6 +529,9 @@ export async function adminApiRoutes(app: FastifyInstance) {
       targetId: member.id,
       detail: "dashboard sign-in link consumed",
     });
+    const branding = await withCoopContext(member.cooperative.id, () =>
+      getBranding(member.cooperative.id),
+    );
     return {
       member: {
         id: member.id,
@@ -537,6 +545,7 @@ export async function adminApiRoutes(app: FastifyInstance) {
           state: member.cooperative.state,
           country: member.cooperative.country,
           currency: member.cooperative.currency,
+          logoUrl: branding.logoUrl,
         },
       },
     };
@@ -1315,7 +1324,7 @@ export async function adminApiRoutes(app: FastifyInstance) {
     "/api/admin/overview",
     withTenant(async (req) => {
       const coopId = req.adminCoopId!;
-      const [memberCount, contributions, contributionAgg, loans, walletAgg, payoutAgg] =
+      const [memberCount, contributions, contributionAgg, loans, walletAgg, payoutAgg, branding] =
         await Promise.all([
           prisma.member.count({ where: { cooperativeId: coopId } }),
           prisma.contribution.count({ where: { cooperativeId: coopId } }),
@@ -1331,6 +1340,7 @@ export async function adminApiRoutes(app: FastifyInstance) {
             _sum: { balance: true, totalSaved: true },
           }),
           prisma.payout.count({ where: { cooperativeId: coopId } }),
+          getBranding(coopId),
         ]);
 
       return {
@@ -1340,6 +1350,7 @@ export async function adminApiRoutes(app: FastifyInstance) {
         activeLoans: loans,
         walletBalance: walletAgg._sum.balance ?? 0,
         payoutCount: payoutAgg,
+        branding,
       };
     }),
   );

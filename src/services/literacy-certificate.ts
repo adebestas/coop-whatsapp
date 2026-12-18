@@ -84,6 +84,7 @@ export interface CertificatePdfMember {
 
 export interface CertificatePdfCoop {
   displayName: string;
+  logoBuffer?: Buffer | null;
 }
 
 /**
@@ -107,6 +108,14 @@ export async function renderCertificatePdf(
     doc.rect(0, 0, doc.page.width, doc.page.height).fill("#f5f7fa");
     doc.rect(0, 0, doc.page.width, 24).fill("#1a7f37");
     doc.rect(0, doc.page.height - 24, doc.page.width, 24).fill("#1a7f37");
+
+    if (coop.logoBuffer) {
+      try {
+        doc.image(coop.logoBuffer, 54, 42, { fit: [64, 64] });
+      } catch {
+        /* ignore invalid raster image */
+      }
+    }
 
     doc
       .fillColor("#1a7f37")

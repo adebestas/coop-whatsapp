@@ -111,23 +111,22 @@ export async function getCoopConfig(cooperativeId: string): Promise<CoopConfig> 
         autoApproveLoans: config.autoApproveLoans,
         requireGuarantors: config.requireGuarantors,
         minGuarantors: config.minGuarantors,
-        largeTxThreshold: (config as any).largeTxThreshold ?? DEFAULT_CONFIG.largeTxThreshold,
-        reportingThreshold: (config as any).reportingThreshold ?? DEFAULT_CONFIG.reportingThreshold,
-        pendingDividendRate: (config as any).pendingDividendRate ?? null,
-        lastDividendRate: (config as any).lastDividendRate ?? null,
-        nextAGMDate: (config as any).nextAGMDate ?? null,
+        // AML thresholds are platform-policy keys, not CooperativeConfig
+        // columns; `applyPlatformPolicy` supplies the effective value below.
+        largeTxThreshold: DEFAULT_CONFIG.largeTxThreshold,
+        reportingThreshold: DEFAULT_CONFIG.reportingThreshold,
+        pendingDividendRate: config.pendingDividendRate ?? null,
+        lastDividendRate: config.lastDividendRate ?? null,
+        nextAGMDate: config.nextAGMDate ?? null,
         literacyCertificationEnabled:
-          (config as any).literacyCertificationEnabled ??
-          DEFAULT_CONFIG.literacyCertificationEnabled,
-        literacyQuizPassMark:
-          (config as any).literacyQuizPassMark ?? DEFAULT_CONFIG.literacyQuizPassMark,
+          config.literacyCertificationEnabled ?? DEFAULT_CONFIG.literacyCertificationEnabled,
+        literacyQuizPassMark: config.literacyQuizPassMark ?? DEFAULT_CONFIG.literacyQuizPassMark,
         literacyQuizQuestionCount:
-          (config as any).literacyQuizQuestionCount ?? DEFAULT_CONFIG.literacyQuizQuestionCount,
-        certifiedLoanBoost: (config as any).certifiedLoanBoost ?? DEFAULT_CONFIG.certifiedLoanBoost,
-        reserveFundPercent: (config as any).reserveFundPercent ?? DEFAULT_CONFIG.reserveFundPercent,
-        educationFundPercent:
-          (config as any).educationFundPercent ?? DEFAULT_CONFIG.educationFundPercent,
-        dividendCapPercent: (config as any).dividendCapPercent ?? DEFAULT_CONFIG.dividendCapPercent,
+          config.literacyQuizQuestionCount ?? DEFAULT_CONFIG.literacyQuizQuestionCount,
+        certifiedLoanBoost: config.certifiedLoanBoost ?? DEFAULT_CONFIG.certifiedLoanBoost,
+        reserveFundPercent: config.reserveFundPercent ?? DEFAULT_CONFIG.reserveFundPercent,
+        educationFundPercent: config.educationFundPercent ?? DEFAULT_CONFIG.educationFundPercent,
+        dividendCapPercent: config.dividendCapPercent ?? DEFAULT_CONFIG.dividendCapPercent,
       }
     : { ...DEFAULT_CONFIG };
 
@@ -209,4 +208,61 @@ export async function getSubscription(cooperativeId: string): Promise<Subscripti
 
   await cacheSet(cacheKey, result, CACHE_TTL);
   return result;
+}
+
+/** Read a cooperative's branding configuration (with 5-minute cache). */
+export async function getBranding(cooperativeId: string): Promise<BrandingConfig> {
+  const cacheKey = `branding:${cooperativeId}`;
+  const cached = await cacheGet<BrandingConfig>(cacheKey);
+  if (cached) return cached;
+
+  const [row, coop] = await Promise.all([
+    prisma.brandingConfig.findUnique({ where: { cooperativeId } }),
+    prisma.cooperative.findUnique({ where: { id: cooperativeId }, select: { name: true } }),
+  ]);
+
+  const result: BrandingConfig = {
+    displayName: row?.displayName ?? coop?.name ?? "Cooperative",
+    welcomeMessage: row?.welcomeMessage ?? null,
+    footerText: row?.footerText ?? null,
+    logoUrl: row?.logoUrl ?? null,
+  };
+
+  await cacheSet(cacheKey, result, CACHE_TTL);
+  return result;
+}
+
+/** Max logo size decoded/fetched for PDF embedding (2 MB). */
+const MAX_PDF_LOGO_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Decode a PNG/JPEG cooperative logo into a Buffer suitable for PDFKit `doc.image()`.
+ * Returns `null` when absent, non-raster (e.g. SVG/WebP), or unreachable.
+ */
+export async function resolveCoopLogoBuffer(logoUrl?: string | null): Promise<Buffer | null> {
+  if (!logoUrl) return null;
+
+  const dataMatch = /^data:(image\/(?:png|jpeg|jpg));base64,([A-Za-z0-9+/=\s]+)$/i.exec(logoUrl);
+  if (dataMatch) {
+    const buf = Buffer.from(dataMatch[2], "base64");
+    return buf.byteLength > 0 && buf.byteLength <= MAX_PDF_LOGO_BYTES ? buf : null;
+  }
+
+  if (logoUrl.startsWith("https://")) {
+    try {
+      const res = await fetch(logoUrl, { signal: AbortSignal.timeout(2000) });
+      if (!res.ok) return null;
+      const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+      if (!ct.includes("image/png") && !ct.includes("image/jpeg") && !ct.includes("image/jpg")) {
+        return null;
+      }
+      const ab = await res.arrayBuffer();
+      const buf = Buffer.from(ab);
+      return buf.byteLength > 0 && buf.byteLength <= MAX_PDF_LOGO_BYTES ? buf : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }

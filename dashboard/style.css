@@ -305,6 +305,14 @@ input, select, textarea { font-family: inherit; }
   gap: 12px;
 }
 .sidebar-brand svg { flex-shrink: 0; }
+.sidebar-logo-img {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255,255,255,0.12);
+}
 .sidebar-brand h2 {
   font-size: 1rem;
   font-weight: 700;
